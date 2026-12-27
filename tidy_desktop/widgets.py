@@ -1,85 +1,126 @@
-"""整理界面共用的配色与控件。"""
+"""红莉栖助手的主题与共用控件。"""
 
+import os
 import tkinter as tk
 from tkinter import font, ttk
 
-PAPER = "#ffffff"
-BG = "#f3f6f6"
-INK = "#162e33"
-MUTED = "#53696f"
-EDGE = "#dce5e5"
-TEAL = "#08786c"
-MINT = "#e3f4ee"
 FONT = "Microsoft YaHei UI"
+THEMES = ("跟随系统", "浅色", "深色")
+TYPES = ("图片", "文档", "表格", "演示", "音频", "视频", "压缩包", "代码", "电子书", "安装包", "字体")
+COLORS = ("#a064b7", "#487ed5", "#318a79", "#d66648", "#b95588", "#7a65cb",
+          "#c3872d", "#36859d", "#a67552", "#6b82aa", "#76823c")
 
 
-def label(parent, text, size=14, color=INK, bold=False, **options):
-    return tk.Label(parent, text=text, fg=color, bg=parent["bg"], bd=0,
-                    font=(FONT, -size, "bold" if bold else "normal"), **options)
+def system_dark():
+    if os.name == "nt":
+        import winreg
+
+        key = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as settings:
+                return winreg.QueryValueEx(settings, "AppsUseLightTheme")[0] == 0
+        except OSError:
+            pass
+    return os.environ.get("GTK_THEME", "").lower().endswith("dark")
 
 
-def button(parent, text, callback, primary=False):
-    normal, hover, fg = (TEAL, "#075e55", PAPER) if primary else ("#ecf1f1", EDGE, INK)
-    widget = tk.Button(
-        parent, text=text, command=callback, fg=fg, bg=normal, bd=0,
-        activebackground=hover, activeforeground=fg, disabledforeground="#91aaa9",
-        font=(FONT, -14, "bold" if primary else "normal"), padx=17, pady=8,
-        cursor="hand2", relief="flat", highlightthickness=0,
-    )
-    widget.bind("<Enter>", lambda _: widget.config(bg=hover))
-    widget.bind("<Leave>", lambda _: widget.config(bg=normal))
-    widget.bind("<Return>", lambda _: widget.invoke())
-    return widget
+def size_text(size):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            return f"{size} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
 
 
-def folder_art(parent, small=False):
-    """用画布绘制文件夹标识，不依赖外部图片。"""
-    canvas = tk.Canvas(parent, bg=parent["bg"], highlightthickness=0,
-                       width=38 if small else 180, height=38 if small else 136)
-    if not small:
-        canvas.create_oval(14, 2, 166, 130, fill="#edf7f3", outline="")
-        canvas.create_oval(32, 111, 150, 121, fill="#cde7df", outline="")
-        for x, y, r, color in [(21, 41, 6, "#e59d3b"), (147, 18, 7, TEAL),
-                               (166, 85, 4, "#e59d3b")]:
-            canvas.create_line(x-r, y, x+r, y, width=3, fill=color)
-            canvas.create_line(x, y-r, x, y+r, width=3, fill=color)
-    canvas.create_polygon(32, 36, 75, 36, 86, 46, 141, 46, 141, 112, 32, 112,
-                          fill="#095c58", tags="logo")
-    canvas.create_polygon(47, 56, 58, 20, 121, 34, 108, 83, 42, 83,
-                          fill="#ffbe58", tags="logo")
-    canvas.create_polygon(62, 38, 121, 25, 135, 85, 74, 95,
-                          fill=PAPER, outline="#bdded6", tags="logo")
-    for x, y, length in [(76, 46, 33), (78, 54, 22)]:
-        canvas.create_line(x, y, x+length, y-length/5, fill="#88cabc", width=3, tags="logo")
-    canvas.create_polygon(32, 112, 45, 63, 154, 63, 141, 112,
-                          fill="#129786", tags="logo")
-    canvas.create_rectangle(75, 73, 106, 78, fill=PAPER, outline="", tags="logo")
-    if small:
-        canvas.move("logo", -27, 1)
-        canvas.scale("logo", 0, 0, 0.29, 0.29)
-    return canvas
+def category_color(category):
+    n = TYPES.index(category) if category in TYPES else sum(map(ord, category))
+    return COLORS[n % len(COLORS)]
 
 
-def configure_table(root):
-    style = ttk.Style(root)
-    style.theme_use("clam")
-    style.configure("Treeview", background=PAPER, fieldbackground=PAPER, foreground=INK,
-                    rowheight=39, font=(FONT, -14), borderwidth=0)
-    style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
-    style.configure("Treeview.Heading", background=BG, foreground=MUTED,
-                    font=(FONT, -13), padding=(6, 8), relief="flat", borderwidth=0)
-    style.map("Treeview.Heading", background=[("active", EDGE)])
-    style.map("Treeview", background=[("selected", MINT)], foreground=[("selected", INK)])
+class Style:
+    def __init__(self, window, dark):
+        self.dark = dark
+        self.bg = "#19191f" if dark else "#f5f3f2"
+        self.paper = "#24252c" if dark else "#ffffff"
+        self.ink = "#f7f1ee" if dark else "#2d2630"
+        self.muted = "#bdb9c2" if dark else "#706a74"
+        self.edge = "#40414c" if dark else "#e3dedd"
+        self.accent = "#ff9c99" if dark else "#aa3545"
+        self.soft = "#34353e" if dark else "#f2eff0"
+        self.tint = "#472d38" if dark else "#fcebea"
+        self.warning = "#ffc076" if dark else "#975112"
+        window.config(bg=self.bg)
+        style = ttk.Style(window)
+        if style.theme_use() != "clam":
+            style.theme_use("clam")
+        style.configure(".", background=self.paper, foreground=self.ink, font=(FONT, -14),
+                        bordercolor=self.edge, arrowcolor=self.ink, lightcolor=self.edge,
+                        darkcolor=self.edge, fieldbackground=self.paper)
+        style.configure("Treeview", rowheight=36, borderwidth=0, background=self.paper,
+                        foreground=self.ink, fieldbackground=self.paper)
+        style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        style.configure("Treeview.Heading", background=self.soft, foreground=self.muted,
+                        font=(FONT, -13), padding=(5, 8), relief="flat", borderwidth=0)
+        style.map("Treeview.Heading", background=[("active", self.edge)])
+        style.map("Treeview", background=[("selected", self.tint)], foreground=[("selected", self.ink)])
+        for name in ("TCombobox", "TEntry", "TSpinbox"):
+            style.configure(name, padding=5, insertcolor=self.ink)
+            style.map(name, fieldbackground=[("readonly", self.soft)],
+                      selectforeground=[("readonly", self.ink)], foreground=[("readonly", self.ink)],
+                      selectbackground=[("readonly", self.soft)], background=[("readonly", self.soft)])
+        for name in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
+            style.configure(name, background=self.edge, troughcolor=self.soft, arrowsize=13)
+        style.configure("Horizontal.TProgressbar", troughcolor=self.soft, background="#cc5761",
+                        borderwidth=0, thickness=6, lightcolor="#cc5761", darkcolor="#cc5761")
+        style.configure("TNotebook", background=self.paper, borderwidth=0)
+        style.configure("TNotebook.Tab", background=self.soft, padding=(14, 8))
+        style.map("TNotebook.Tab", background=[("selected", self.tint)],
+                  foreground=[("selected", self.accent)])
+        window.option_add("*TCombobox*Listbox.background", self.paper)
+        window.option_add("*TCombobox*Listbox.foreground", self.ink)
+        window.option_add("*TCombobox*Listbox.selectBackground", "#a93848")
+        window.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+
+    def label(self, parent, text, size=14, color=None, bold=False, **options):
+        return tk.Label(parent, text=text, fg=color or self.ink, bg=parent["bg"], bd=0,
+                        font=(FONT, -size, "bold" if bold else "normal"), **options)
+
+    def button(self, parent, text, callback, primary=False):
+        bg, hover, fg = (("#b33847", "#952739", "#ffffff") if primary
+                         else (self.soft, self.edge, self.ink))
+        btn = tk.Button(parent, text=text, command=callback, fg=fg, bg=bg, bd=0, padx=14, pady=7,
+                        activebackground=hover, activeforeground=fg, disabledforeground="#aa939c",
+                        font=(FONT, -14, "bold" if primary else "normal"), cursor="hand2",
+                        relief="flat", highlightthickness=0)
+        btn.bind("<Enter>", lambda _: btn.config(bg=hover))
+        btn.bind("<Leave>", lambda _: btn.config(bg=bg))
+        btn.bind("<Return>", lambda _: btn.invoke())
+        return btn
+
+    def card(self, parent, **options):
+        return tk.Frame(parent, bg=self.paper, highlightthickness=1,
+                        highlightbackground=self.edge, **options)
+
+    def dialog(self, parent, title, width=760, height=510):
+        view = tk.Toplevel(parent, bg=self.paper, padx=20, pady=18)
+        view.title(title)
+        view.transient(parent)
+        view.geometry(f"{width}x{height}")
+        view.minsize(min(650, width), min(430, height))
+        view.grab_set()
+        view.bind("<Escape>", lambda _: view.destroy())
+        return view
 
 
-def table(parent, columns, height=7):
-    frame = tk.Frame(parent, bg=PAPER)
+def table(parent, columns, height=7, icons=False):
+    frame = tk.Frame(parent, bg=parent["bg"])
     frame.pack(fill="both", expand=True)
-    tree = ttk.Treeview(frame, columns=[name for name, _ in columns],
-                        height=height, selectmode="browse", show="headings")
+    tree = ttk.Treeview(frame, columns=[name for name, _ in columns], height=height,
+                        selectmode="browse", show="tree headings" if icons else "headings")
+    if icons:
+        tree.column("#0", width=48, minwidth=48, stretch=False)
     for name, width in columns:
         tree.heading(name, text=name, anchor="w")
-        tree.column(name, width=width, minwidth=50, stretch=width > 160, anchor="w")
+        tree.column(name, width=width, minwidth=45, stretch=width >= 160, anchor="w")
     frame.grid_rowconfigure(0, weight=1)
     frame.grid_columnconfigure(0, weight=1)
     vertical = ttk.Scrollbar(frame, command=tree.yview, orient="vertical")
@@ -100,9 +141,8 @@ def table(parent, columns, height=7):
 
 
 def fit_columns(tree, **columns):
-    """长文件名和扩展名列表可水平滚动，确认前能看到完整内容。"""
     metrics = font.Font(root=tree, family=FONT, size=-14)
     for name, values in columns.items():
         width = max((metrics.measure(s) for s in values), default=0) + 24
-        tree.column(name, minwidth=max(90, width), width=max(110, width))
+        tree.column(name, minwidth=max(90, width), width=max(120, width))
     tree.xview_moveto(0)

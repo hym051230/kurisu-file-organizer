@@ -1,24 +1,15 @@
-"""中文桌面界面。只有用户选择目录之后才开始预览。"""
+"""红莉栖助手。选择或拖入目录只会预览，整理和撤销都需要确认。"""
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 
-from .core import apply_plan, preview, undo_last
+from . import TITLE, __version__, art, dialogs, drop
+from .core import apply_plan, list_history, preview, undo_batch, undo_last
 from .rules import DEFAULT_RULES, load_rules
-from .widgets import (
-    BG, EDGE, FONT, INK, MUTED, PAPER, TEAL, button, configure_table, fit_columns, folder_art,
-    label, table,
-)
-
-
-def size_text(size):
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if size < 1024 or unit == "TB":
-            return f"{size:g} {unit}" if unit == "B" else f"{size:.1f} {unit}"
-        size /= 1024
+from .widgets import FONT, THEMES, Style, category_color, fit_columns, size_text, system_dark, table
 
 
 class Organizer:
@@ -26,121 +17,261 @@ class Organizer:
         self.window = window
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.busy = False
-        self.folder = None
-        self.plan = None
+        self.folder = self.plan = None
         self.rules = DEFAULT_RULES
         self.rule_path = None
         self.checked = set()
-
-        window.title("Tidy Desktop  ·  文件整理")
-        window.geometry("940x640")
-        window.minsize(760, 510)
-        window.config(bg=BG)
+        self.sort_key, self.descending = "文件名", False
+        self.theme = THEMES[0]
+        self.errors = ()
+        self.quote = 0
+        self.photo = None
+        try:
+            self.photo = art.picture(window, art.config_dir() / "portrait.png")
+        except (OSError, ValueError, tk.TclError):
+            pass
+        window.title(f"{TITLE}    v{__version__}")
+        window.geometry("1060x718")
+        window.minsize(900, 625)
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.bind("<F5>", lambda _: self.refresh())
-        configure_table(window)
-        header = tk.Frame(window, bg=PAPER, padx=26, pady=15)
-        header.pack(fill="x")
-        folder_art(header, small=True).pack(side="left")
-        label(header, "Tidy Desktop", 21, bold=True).pack(side="left", padx=(10, 16))
-        label(header, "文件整理", 15, MUTED).pack(side="left")
-        self.rule_button = button(header, "分类规则", self.show_rules)
-        self.rule_button.pack(side="right")
-        label(header, "●  仅在本机运行", 13, TEAL).pack(side="right", padx=18)
-        tk.Frame(window, bg=EDGE, height=1).pack(fill="x")
+        self.drag = drop.install(window, self.open_folder)
+        self.build()
+        self.timer = window.after(2500, self.check_theme)
 
-        self.body = tk.Frame(window, bg=BG)
-        self.body.pack(expand=True, fill="both", padx=26, pady=23)
-        self.welcome = tk.Frame(self.body, bg=PAPER, highlightthickness=1,
-                                highlightbackground=EDGE)
-        self.welcome.pack(fill="both", expand=True)
-        center = tk.Frame(self.welcome, bg=PAPER)
-        center.place(relx=0.5, rely=0.47, anchor="center")
-        folder_art(center).pack()
-        label(center, "选择要整理的文件夹", 25, bold=True).pack(pady=(14, 8))
-        label(center, "按文件类型自动分类，预览确认后再移动。", 15, MUTED).pack()
-        button(center, "  选择文件夹…  ", self.choose, True).pack(pady=(23, 0))
-        label(self.welcome, "只整理第一层    ·    重名自动编号    ·    支持撤销",
-              13, MUTED).pack(side="bottom", pady=24)
+    def check_theme(self):
+        if (self.theme == THEMES[0] and not self.busy and not self.window.grab_current()
+                and system_dark() != self.ui.dark):
+            self.build()
+        self.timer = self.window.after(2500, self.check_theme)
+
+    def change_theme(self, _event=None):
+        self.theme = self.theme_box.get()
+        self.build()
+
+    def build(self):
+        for widget in self.window.winfo_children():
+            widget.destroy()
+        dark = system_dark() if self.theme == THEMES[0] else self.theme == "深色"
+        self.ui = ui = Style(self.window, dark)
+        self.icons = {}
+        header = tk.Frame(self.window, bg=ui.paper, padx=22, pady=12)
+        header.pack(fill="x")
+        if self.photo:
+            self.avatar = art.scaled(self.photo, 48, 50)
+            tk.Label(header, image=self.avatar, bg=ui.paper, bd=0).pack(side="left", padx=(0, 12))
+        else:
+            tk.Label(header, text="004", font=("Consolas", -18, "bold"), fg=ui.accent,
+                     bg=ui.tint, padx=9, pady=8).pack(side="left", padx=(0, 12))
+        ui.label(header, "红莉栖助手", 21, bold=True).pack(side="left")
+        ui.label(header, f"电脑文件整理工具   /   v{__version__}", 13, ui.muted).pack(side="left", padx=14)
+        self.theme_box = ttk.Combobox(header, state="readonly", values=THEMES,
+                                      width=9, font=(FONT, -13))
+        self.theme_box.set(self.theme)
+        self.theme_box.pack(side="right")
+        self.theme_box.bind("<<ComboboxSelected>>", self.change_theme)
+        self.photo_button = ui.button(header, "更换助手图片" if self.photo else "设置助手图片",
+                                      self.change_photo)
+        self.photo_button.pack(side="right", padx=10)
+        self.rule_button = ui.button(header, "自定义规则" if self.rule_path else "分类规则",
+                                     self.show_rules)
+        self.rule_button.pack(side="right")
+        tk.Frame(self.window, bg=ui.edge, height=1).pack(fill="x")
+        self.body = tk.Frame(self.window, bg=ui.bg)
+        self.body.pack(expand=True, fill="both", padx=23, pady=19)
+        self._build_welcome()
         self._build_preview()
+        if self.folder:
+            self.show_workspace()
+            if self.plan:
+                self.render()
+        self._buttons()
+
+    def change_photo(self):
+        path = filedialog.askopenfilename(parent=self.window, title="选择本机助手图片",
+                                           filetypes=[("PNG 图片", "*.png")])
+        if path:
+            try:
+                self.photo = art.picture(self.window, Path(path), install=True)
+            except (ValueError, OSError, tk.TclError):
+                messagebox.showerror("图片无法加载", "请选择可读取的 PNG，边长不超过 6000 像素，"
+                                      "大小不超过 24 MB。", parent=self.window)
+            else:
+                self.build()
+
+    def _build_welcome(self):
+        ui = self.ui
+        self.welcome = tk.Frame(self.body, bg=ui.bg)
+        self.welcome.pack(fill="both", expand=True)
+        bottom = tk.Frame(self.welcome, bg=ui.bg)
+        bottom.pack(side="bottom", fill="x", pady=(14, 0))
+        ui.label(bottom, "●  本机运行     /     只扫描第一层     /     不覆盖已有文件", 13,
+                 ui.muted).pack(side="left")
+        ui.label(bottom, "FUTURE GADGET LAB   ·   No.004", 12, ui.muted).pack(side="right")
+        panel = ui.card(self.welcome)
+        panel.pack(fill="both", expand=True)
+        left = tk.Frame(panel, bg="#211f23", width=445)
+        left.pack(side="left", fill="y")
+        left.pack_propagate(False)
+        if self.photo:
+            self.poster = tk.Label(left, bg="#211f23", bd=0)
+            self.poster.pack(expand=True, fill="both")
+            self.poster.bind("<Configure>", self._resize_poster)
+        else:
+            badge = tk.Frame(left, bg="#211f23")
+            badge.place(relx=.5, rely=.5, anchor="center")
+            ui.label(badge, "LAB  MEM  /  004", 15, "#ffb46a", True).pack()
+            art.meter(badge).pack(pady=25)
+            ui.label(badge, "牧濑红莉栖", 24, "#fff6ec", True).pack()
+            ui.label(badge, "选择本机 PNG 图片，自定义助手封面", 13, "#c7b9b5").pack(pady=14)
+            ui.button(badge, "设置助手图片", self.change_photo).pack()
+        right = tk.Frame(panel, bg=ui.paper)
+        right.pack(fill="both", expand=True)
+        center = tk.Frame(right, bg=ui.paper)
+        center.place(relx=.5, rely=.5, anchor="center")
+        if self.photo:
+            art.meter(center).pack(anchor="w", pady=(0, 22))
+        ui.label(center, "LAB MEM 004    /    MAKISE KURISU", 13, ui.accent, True).pack(anchor="w")
+        ui.label(center, "今天整理哪个文件夹？", 26, bold=True).pack(anchor="w", pady=(10, 9))
+        self.aside = ui.label(center, "", 14, ui.muted, justify="left", wraplength=345,
+                              cursor="hand2", height=2, anchor="w")
+        self.aside.pack(anchor="w")
+        self.aside.bind("<Button-1>", lambda _: self.say(self.quote + 1))
+        self.say(self.quote)
+        self.pick = ui.button(center, "选择文件夹    →", self.choose, True)
+        self.pick.config(width=29, pady=12)
+        self.pick.pack(anchor="w", pady=(25, 12), fill="x")
+        desc = "也可以拖入一个文件夹，先检查预览再移动。" if self.drag else "先检查预览，确认后才会移动文件。"
+        ui.label(center, desc, 13, ui.muted).pack(anchor="w")
+        tk.Frame(center, height=1, bg=ui.edge).pack(fill="x", pady=21)
+        ui.label(center, "按类型分类     ·     重名自动编号     ·     逐项撤销",
+                 13, ui.muted).pack(anchor="w")
+
+    def _resize_poster(self, event):
+        self.cover = art.scaled(self.photo, max(1, event.width), max(1, event.height))
+        self.poster.config(image=self.cover)
+
+    def say(self, n):
+        lines = ("先看实验结果，再决定要不要移动。\n这才是严谨的做法。", "才、才不是特意来帮你的。\n整理完记得检查世界线记录。", "就算没有时间机器，\n也能从整理历史里把文件还原。")
+        self.quote = n % len(lines)
+        self.aside.config(text=lines[self.quote])
 
     def _build_preview(self):
-        self.workspace = tk.Frame(self.body, bg=BG)
-        pathbar = tk.Frame(self.workspace, bg=BG)
-        pathbar.pack(fill="x", pady=(0, 16))
-        self.change = button(pathbar, "更换文件夹", self.choose)
+        ui = self.ui
+        self.workspace = tk.Frame(self.body, bg=ui.bg)
+        pathbar = tk.Frame(self.workspace, bg=ui.bg)
+        pathbar.pack(fill="x", pady=(0, 13))
+        ui.button(pathbar, "首页", self.home).pack(side="left")
+        self.change = ui.button(pathbar, "更换文件夹", self.choose)
         self.change.pack(side="right")
-        self.reload = button(pathbar, "重新预览", self.refresh)
+        self.reload = ui.button(pathbar, "重新预览", self.refresh)
         self.reload.pack(side="right", padx=10)
-        label(pathbar, "当前位置", 13, MUTED).pack(side="left", padx=(0, 10))
-        self.location = tk.StringVar()
+        self.location = tk.StringVar(self.window)
         self.path_field = tk.Entry(pathbar, textvariable=self.location, state="readonly",
-                                   readonlybackground=BG, fg=INK, bd=0, font=(FONT, -16))
-        self.path_field.pack(side="left", fill="x", expand=True)
-
-        footer = tk.Frame(self.workspace, bg=BG)
-        footer.pack(side="bottom", fill="x", pady=(16, 0))
-        self.undo_button = button(footer, "撤销上次整理", self.undo)
-        self.undo_button.pack(side="left")
-        self.apply_button = button(footer, "整理所选", self.apply, True)
+                                   readonlybackground=ui.bg, fg=ui.ink, bd=0, font=(FONT, -15))
+        self.path_field.pack(side="left", fill="x", expand=True, padx=14)
+        footer = tk.Frame(self.workspace, bg=ui.bg)
+        footer.pack(side="bottom", fill="x", pady=(14, 0))
+        self.history_button = ui.button(footer, "整理历史", self.browse)
+        self.history_button.pack(side="left")
+        self.undo_button = ui.button(footer, "撤销上次整理", self.undo)
+        self.undo_button.pack(side="left", padx=8)
+        self.apply_button = ui.button(footer, "整理所选", self.apply, True)
         self.apply_button.pack(side="right")
-        self.status = label(footer, "", 13, MUTED)
-        self.status.pack(side="right", padx=14)
-
-        card = tk.Frame(self.workspace, bg=PAPER, highlightthickness=1,
-                        highlightbackground=EDGE)
+        self.status = ui.label(footer, "", 13, ui.muted)
+        self.status.pack(side="right", padx=12)
+        self.progress = ttk.Progressbar(self.workspace, mode="indeterminate")
+        self.progress.pack(side="bottom", fill="x")
+        card = ui.card(self.workspace)
         card.pack(fill="both", expand=True)
-        bar = tk.Frame(card, bg=PAPER, padx=16, pady=12)
+        bar = tk.Frame(card, bg=ui.paper, padx=14, pady=10)
         bar.pack(fill="x")
-        label(bar, "整理预览", 17, bold=True).pack(side="left")
-        self.summary = label(bar, "", 13, MUTED)
-        self.summary.pack(side="left", padx=14)
-        self.select_button = button(bar, "全选", self.select_all)
+        ui.label(bar, "整理预览", 17, bold=True).pack(side="left")
+        self.summary = ui.label(bar, "", 13, ui.muted)
+        self.summary.pack(side="left", padx=12)
+        self.select_button = ui.button(bar, "全选", self.select_all)
         self.select_button.pack(side="right")
-        self.tree = table(card, [("选择", 62), ("文件名", 209), ("大小", 103),
-                                 ("分类", 110), ("目标文件名", 210)])
-        self.tree.tag_configure("rename", foreground="#a55712")
-        self.tree.tag_configure("off", foreground="#829193")
+        self.stats_button = ui.button(bar, "空间统计", self.stats)
+        self.stats_button.pack(side="right", padx=8)
+        self.error_button = ui.button(bar, "异常清单", self.show_errors)
+        self.chart = tk.Canvas(card, bg=ui.paper, height=6, highlightthickness=0)
+        self.chart.pack(fill="x", padx=16, pady=(0, 12))
+        self.chart.bind("<Configure>", lambda _: self.chart_draw())
+        self.tree = table(card, [("选择", 53), ("文件名", 200), ("大小", 100),
+                                 ("修改时间", 155), ("分类", 110), ("目标文件名", 210)], icons=True)
+        self.tree.tag_configure("rename", foreground=ui.warning)
+        self.tree.tag_configure("off", foreground=ui.muted)
         self.tree.bind("<ButtonRelease-1>", self._click)
         self.tree.bind("<space>", lambda _: self.toggle(self.tree.focus()))
         self.tree.bind("<Control-a>", lambda _: self.select_all())
-        self.hint = label(card, "", 15, MUTED)
+        self.hint = ui.label(card, "", 15, ui.muted)
+        for key in ("文件名", "大小", "修改时间", "分类"):
+            self.tree.heading(key, command=lambda column=key: self.sort(column))
 
     def choose(self):
         selected = filedialog.askdirectory(parent=self.window, title="选择要整理的文件夹",
                                            mustexist=True)
         if selected:
-            self.folder = Path(selected)
-            self.welcome.pack_forget()
-            self.workspace.pack(fill="both", expand=True)
-            self.location.set(str(self.folder))
-            self.path_field.xview_moveto(1)
-            self.refresh()
+            self.open_folder(Path(selected))
 
-    def refresh(self):
-        if not self.folder or self.busy:
+    def home(self):
+        if not self.busy:
+            self.folder = self.plan = None
+            self.checked.clear()
+            self.errors = ()
+            self.build()
+
+    def open_folder(self, path):
+        if self.busy or self.window.grab_current():
             return
+        self.folder = path
+        self.errors = ()
+        self.show_workspace()
+        self.refresh()
+
+    def show_workspace(self):
+        self.welcome.pack_forget()
+        self.workspace.pack(fill="both", expand=True)
+        self.location.set(str(self.folder))
+        self.path_field.xview_moveto(1)
+
+    def refresh(self, keep_errors=False):
+        if not self.folder or self.busy or self.window.grab_current():
+            return
+        if not keep_errors:
+            self.errors = ()
         self.plan = None
         self.checked.clear()
         self.tree.delete(*self.tree.get_children())
-        self.hint.place(relx=0.5, rely=0.59, anchor="center")
+        self.hint.place(relx=.5, rely=.59, anchor="center")
         self.hint.config(text="正在读取文件名…")
         self.summary.config(text="")
-        self._run("正在预览", lambda: preview(self.folder, self.rules, exclude=self.rule_path),
-                  self._display)
+        self._run("正在预览", self._scan, self._display)
+
+    def _scan(self):
+        return preview(self.folder, self.rules, exclude=self.rule_path)
 
     def _run(self, text, operation, done):
         self.busy = True
         self.status.config(text=text)
         self._buttons()
+        self.latest_progress = None
+        self.progress.config(mode="indeterminate", value=0)
+        self.progress.start(15)
         task = self.worker.submit(operation)
 
         def poll():
             if not task.done():
-                self.window.after(50, poll)
+                if self.latest_progress:
+                    n, total = self.latest_progress
+                    self.progress.stop()
+                    self.progress.config(mode="determinate", maximum=total, value=n)
+                    self.status.config(text=f"{text}   {n} / {total}")
+                self.window.after(45, poll)
                 return
+            self.progress.stop()
+            self.progress.config(mode="determinate", maximum=1, value=1)
             self.busy = False
-            self.status.config(text="")
             try:
                 result = task.result()
             except (OSError, ValueError) as exc:
@@ -152,41 +283,99 @@ class Organizer:
             finally:
                 self._buttons()
 
-        self.window.after(40, poll)
+        self.window.after(30, poll)
+
+    def report_progress(self, n, total):
+        # 工作线程只更新数据，窗口由 Tk 主线程刷新。
+        self.latest_progress = (n, total)
 
     def _display(self, plan):
         self.plan = plan
         self.folder = plan.root
-        count = len(plan.items)
-        renamed = sum(i.source.name != i.target.name for i in plan.items)
-        self.checked = set(range(count))
-        self.summary.config(text=f"{count} 个文件   ·   跳过 {plan.skipped} 项   ·   重名 {renamed} 项")
-        self.hint.config(text="" if count else "当前规则下没有需要移动的文件")
-        if count:
+        self.checked = set(range(len(plan.items)))
+        self.errors = tuple(dict.fromkeys(self.errors + plan.errors))
+        self.render()
+
+    def render(self):
+        items = self.plan.items
+        renamed = sum(i.source.name != i.target.name for i in items)
+        self.summary.config(text=f"{len(items)} 个文件   ·   跳过 {self.plan.skipped} 项   ·   重名 {renamed} 项")
+        if not items:
+            self.hint.place(relx=.5, rely=.59, anchor="center")
+            self.hint.config(text="当前规则下没有待整理文件")
+        else:
             self.hint.place_forget()
-        fit_columns(self.tree, 文件名=(i.source.name for i in plan.items),
-                    分类={i.target.parent.name for i in plan.items},
-                    目标文件名=(i.target.name for i in plan.items))
-        for n, item in enumerate(plan.items):
-            self.tree.insert("", "end", iid=str(n), values=(
-                "  ✓", item.source.name, size_text(item.stamp[2]),
-                item.target.parent.name, item.target.name,
+        self.categories = [i.target.parent.relative_to(self.folder).as_posix() for i in items]
+        fit_columns(self.tree, 文件名=(i.source.name for i in items),
+                    分类=set(self.categories), 目标文件名=(i.target.name for i in items))
+        for n, item in enumerate(items):
+            kind = self.categories[n].split("/")[0]
+            if kind not in self.icons:
+                self.icons[kind] = art.file_icon(self.window, category_color(kind), kind)
+            self.tree.insert("", "end", iid=str(n), image=self.icons[kind], values=(
+                "  ✓" if n in self.checked else "  —", item.source.name, size_text(item.stamp[2]),
+                dialogs.local_time(item.mtime_ns / 1e9), self.categories[n], item.target.name,
             ), tags=self._tags(n))
-        if plan.errors:
-            self._issues("部分项目无法预览", plan.errors)
+        self.reorder()
+        self.chart_draw()
+
+    def sort(self, key):
+        if self.plan and not self.busy:
+            self.descending = not self.descending if key == self.sort_key else key in ("大小", "修改时间")
+            self.sort_key = key
+            self.reorder()
+
+    def reorder(self):
+        items = self.plan.items
+        keys = {"文件名": lambda n: items[n].source.name.casefold(),
+                "大小": lambda n: items[n].stamp[2],
+                "修改时间": lambda n: items[n].mtime_ns,
+                "分类": lambda n: self.categories[n].casefold()}
+        for key in keys:
+            arrow = (" ↓" if self.descending else " ↑") if key == self.sort_key else ""
+            self.tree.heading(key, text=key+arrow)
+        order = sorted(range(len(items)), key=keys[self.sort_key], reverse=self.descending)
+        self.tree.set_children("", *map(str, order))
+
+    def chart_draw(self):
+        self.chart.delete("all")
+        if not self.plan:
+            return
+        groups = dialogs.totals(self.plan.items)
+        size = sum(amount for name, (count, amount) in groups)
+        x = 0
+        for name, (_, amount) in groups:
+            end = x + self.chart.winfo_width() * amount / (size or 1)
+            if amount:
+                self.chart.create_rectangle(x, 0, end, 6, width=0, fill=category_color(name))
+            x = end
+
+    def stats(self):
+        dialogs.statistics(self.window, self.ui, self.plan.items)
+
+    def show_errors(self):
+        dialogs.issues(self.window, self.ui, "需要处理的项目", self.errors)
 
     def _buttons(self):
         state = "disabled" if self.busy else "normal"
-        for control in (self.change, self.reload, self.rule_button, self.undo_button):
+        for control in (self.change, self.reload, self.rule_button, self.undo_button,
+                        self.history_button, self.photo_button, self.error_button):
             control.config(state=state)
+        self.theme_box.config(state="disabled" if self.busy else "readonly")
         active = self.plan and self.plan.items and not self.busy
         count = len(self.checked)
         self.apply_button.config(state="normal" if active and count else "disabled",
                                  text=f"整理所选  ({count})" if count else "整理所选")
         self.select_button.config(state="normal" if active else "disabled",
                                   text="取消全选" if active and count == len(self.plan.items) else "全选")
+        self.stats_button.config(state="normal" if active else "disabled")
+        if self.errors:
+            self.error_button.config(text=f"异常清单 ({len(self.errors)})", fg=self.ui.warning)
+            self.error_button.pack(side="right")
+        else:
+            self.error_button.pack_forget()
         if not self.busy:
-            self.status.config(text="点击行可切换选择，重名文件将自动编号" if active else "")
+            self.status.config(text="点击文件行切换选择   ·   橙色为重名编号" if active else "")
 
     def _tags(self, n):
         item = self.plan.items[n]
@@ -199,7 +388,7 @@ class Organizer:
         self.tree.item(str(n), tags=self._tags(n))
 
     def _click(self, event):
-        if self.tree.identify_region(event.x, event.y) == "cell":
+        if self.tree.identify_region(event.x, event.y) in ("cell", "tree"):
             self.toggle(self.tree.identify_row(event.y))
 
     def toggle(self, row):
@@ -227,7 +416,7 @@ class Organizer:
                                   f"{self.folder}\n\n不会覆盖已有文件。是否继续？",
                                   parent=self.window, default="cancel"):
             plan = replace(self.plan, items=items, errors=())
-            self._run("正在整理…", lambda: apply_plan(plan),
+            self._run("正在整理…", lambda: apply_plan(plan, self.report_progress),
                       lambda result: self._finished("整理", result))
 
     def undo(self):
@@ -236,36 +425,47 @@ class Organizer:
         if messagebox.askokcancel("确认撤销", f"撤销此目录最近一批整理？\n{self.folder}\n\n"
                                   "已修改或原位置被占用的文件会留在原处。",
                                   parent=self.window, default="cancel"):
-            self._run("正在撤销…", lambda: undo_last(self.folder),
+            self._run("正在撤销…", lambda: undo_last(self.folder, self.report_progress),
                       lambda result: self._finished("撤销", result))
 
     def _finished(self, action, report):
         message = f"已{action} {len(report.moved)} 个文件"
         if report.errors:
-            self._issues(message, report.errors)
+            self.errors = report.errors
+            messagebox.showwarning(message, f"{len(report.errors)} 项未完成。请查看预览上方的异常清单。",
+                                   parent=self.window)
         else:
             messagebox.showinfo(action, message if report.moved else "没有可撤销的记录。",
                                 parent=self.window)
-        self.refresh()
+        self.refresh(keep_errors=True)
 
-    def _issues(self, title, errors):
-        text = "\n".join(errors[:8])
-        if len(errors) > 8:
-            text += f"\n另有 {len(errors) - 8} 项"
-        messagebox.showwarning(title, text, parent=self.window)
+    def browse(self):
+        self._run("正在读取世界线记录", lambda: list_history(self.folder), self._history)
+
+    def _history(self, batches):
+        if not batches:
+            messagebox.showinfo("整理历史", "还没有可撤销的整理记录。", parent=self.window)
+            return
+        self.history = dialogs.HistoryDialog(self.window, self.ui, batches, self._restore)
+
+    def _restore(self, batch_id, selected):
+        self._run("正在还原文件", lambda: undo_batch(self.folder, batch_id, selected,
+                                                    self.report_progress),
+                  lambda result: self._finished("还原", result))
 
     def show_rules(self):
-        dialog = tk.Toplevel(self.window, bg=PAPER, padx=22, pady=18)
+        ui = self.ui
+        dialog = tk.Toplevel(self.window, bg=ui.paper, padx=22, pady=18)
         dialog.title("分类规则")
         dialog.transient(self.window)
         dialog.geometry("720x510")
         dialog.minsize(520, 420)
         dialog.grab_set()
         name = self.rule_path.name if self.rule_path else "默认规则"
-        label(dialog, name, 17, bold=True).pack(anchor="w")
-        label(dialog, '导入 UTF-8 JSON 可替换全部规则，例如  {"资料": ["pdf", "txt"]}',
-              13, MUTED).pack(anchor="w", pady=(7, 16))
-        actions = tk.Frame(dialog, bg=PAPER)
+        ui.label(dialog, name, 17, bold=True).pack(anchor="w")
+        ui.label(dialog, '导入 UTF-8 JSON 可替换全部规则，例如  {"资料": ["pdf", "txt"]}',
+              13, ui.muted).pack(anchor="w", pady=(7, 16))
+        actions = tk.Frame(dialog, bg=ui.paper)
         actions.pack(side="bottom", fill="x", pady=(16, 0))
 
         def update(use_default):
@@ -286,9 +486,9 @@ class Organizer:
             dialog.destroy()
             self.refresh()
 
-        button(actions, "恢复默认", lambda: update(True)).pack(side="left")
-        button(actions, "导入规则…", lambda: update(False), True).pack(side="right")
-        button(actions, "关闭", dialog.destroy).pack(side="right", padx=10)
+        ui.button(actions, "恢复默认", lambda: update(True)).pack(side="left")
+        ui.button(actions, "导入规则…", lambda: update(False), True).pack(side="right")
+        ui.button(actions, "关闭", dialog.destroy).pack(side="right", padx=10)
         view = table(dialog, [("分类文件夹", 140), ("扩展名", 420)])
         for folder, extensions in self.rules.items():
             view.insert("", "end", values=(folder, "   ".join(extensions)))
@@ -298,7 +498,9 @@ class Organizer:
         if self.busy:
             self.status.config(text="请等待当前操作完成")
             return
+        self.window.after_cancel(self.timer)
         self.worker.shutdown(wait=False)
+        self.window.update_idletasks()
         self.window.destroy()
 
 

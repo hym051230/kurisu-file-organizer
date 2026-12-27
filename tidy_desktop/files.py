@@ -17,6 +17,10 @@ class Item:
     target: Path
     stamp: Stamp
 
+    @property
+    def mtime_ns(self) -> int:
+        return self.stamp[3]
+
     def reverse(self):
         return Item(self.target, self.source, self.stamp)
 

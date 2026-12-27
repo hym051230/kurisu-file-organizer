@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+from . import TITLE, __version__
 from .core import apply_plan, preview, undo_last
 from .rules import DEFAULT_RULES, load_rules
 
@@ -29,7 +30,7 @@ def _launch_gui() -> int:
 def _parse_args(argv):
     parser = argparse.ArgumentParser(
         prog="python -m tidy_desktop",
-        description="无参数时打开图形界面。指定目录时默认只预览，不修改文件。",
+        description=f"{TITLE}。无参数时打开图形界面，指定目录时默认只预览。",
         epilog="执行后请保留目录中的 .tidy-desktop 撤销记录。自定义规则示例见包内 __init__.py。",
         add_help=False,
         allow_abbrev=False,
@@ -42,6 +43,7 @@ def _parse_args(argv):
     group.add_argument("--rules", metavar="文件", type=Path, help="用 JSON 文件替换默认分类规则")
     group.add_argument("--json", action="store_true", help="以 JSON 输出结果，路径相对于所选目录")
     group.add_argument("-h", "--help", action="help", help="显示帮助")
+    group.add_argument("--version", action="version", version=f"{TITLE} v{__version__}", help="显示版本")
     args = parser.parse_args(argv)
     if args.undo and args.rules is not None:
         parser.error("撤销时不能使用 --rules")

@@ -3,12 +3,14 @@
 import json
 import os
 from pathlib import Path
+import stat
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from tidy_desktop import history
-from tidy_desktop.core import apply_plan, preview, undo_last
+from tidy_desktop.core import apply_plan, list_history, preview, undo_batch, undo_last
 
 
 class OrganizerTests(unittest.TestCase):
@@ -25,10 +27,25 @@ class OrganizerTests(unittest.TestCase):
         return path
 
     def link(self, name, target):
+        path = self.root / name
         try:
-            (self.root / name).symlink_to(target, target_is_directory=target.is_dir())
+            path.symlink_to(target, target_is_directory=target.is_dir())
         except (OSError, NotImplementedError):
-            self.skipTest("Creating symbolic links is unavailable on this system")
+            # Restricted Windows accounts may create junctions but not symlinks.
+            if target.is_dir():
+                path.mkdir()
+            else:
+                path.touch()
+            lstat = Path.lstat
+
+            def simulated_link(file):
+                if file == path:
+                    return SimpleNamespace(st_mode=stat.S_IFLNK)
+                return lstat(file)
+
+            replacement = patch.object(Path, "lstat", simulated_link)
+            replacement.start()
+            self.addCleanup(replacement.stop)
 
     def junction(self, name):
         # Windows junctions can be exercised without symlink privileges.
@@ -122,6 +139,87 @@ class OrganizerTests(unittest.TestCase):
         self.assertTrue(first.exists())
         self.assertFalse(undo_last(self.root).moved)
 
+    def test_progress_counts_failures_but_not_unselected_files(self):
+        a, b, _ = (self.put(name) for name in ("a.jpg", "b.jpg", "c.jpg"))
+        plan = preview(self.root)
+        a.unlink()
+        events = []
+
+        def progress(done, total):
+            events.append((done, total))
+
+        apply_plan(plan, progress=progress)
+        self.assertEqual(events, [(1, 3), (2, 3), (3, 3)])
+        events.clear()
+        batch, = list_history(self.root)
+        b.write_bytes(b"conflict")
+        undo_batch(self.root, batch.id, batch.items[:1], progress=progress)
+        self.assertEqual(events, [(1, 1)])
+        events.clear()
+        undo_last(self.root, progress=progress)
+        self.assertEqual(events, [(1, 2), (2, 2)])
+
+    def test_browsing_history_never_creates_metadata(self):
+        self.assertEqual(list_history(self.root), ())
+        self.assertEqual(list(self.root.iterdir()), [])
+        source = self.put("a.jpg")
+        mtime = source.stat().st_mtime_ns
+        items = apply_plan(preview(self.root)).moved
+        lock = self.root / history.HISTORY / "lock"
+        lock.unlink()
+        batch, = list_history(self.root)
+        self.assertFalse(lock.exists())
+        self.assertEqual(batch.items, items)
+        self.assertEqual(batch.items[0].mtime_ns, mtime)
+        self.assertRegex(batch.id, r"^batch-[0-9]{20}$")
+        self.assertIsInstance(batch.timestamp, float)
+
+    def test_undo_older_selection_preserves_conflicts_and_other_batches(self):
+        a, b, c = (self.put(name) for name in ("a.jpg", "b.jpg", "c.jpg"))
+        apply_plan(preview(self.root))
+        d = self.put("d.jpg")
+        apply_plan(preview(self.root))
+        newest, older = list_history(self.root)
+        self.assertGreaterEqual(newest.timestamp, older.timestamp)
+        b.write_bytes(b"occupied")
+        report = undo_batch(self.root, older.id, older.items[:2])
+        self.assertEqual(report.skipped, 1)
+        self.assertEqual(len(report.errors), 1)
+        self.assertEqual([i.target for i in report.moved], [a])
+        self.assertFalse(c.exists() or d.exists())
+        self.assertEqual(b.read_bytes(), b"occupied")
+        current, pending = list_history(self.root)
+        self.assertEqual(current, newest)
+        self.assertEqual(pending.items, older.items[1:])
+        b.unlink()
+        self.assertEqual(len(undo_batch(self.root, older.id).moved), 2)
+        self.assertEqual(list_history(self.root), (newest,))
+
+    def test_stale_or_duplicate_selection_rejected_before_any_move(self):
+        a = self.put("a.jpg")
+        b = self.put("b.jpg")
+        apply_plan(preview(self.root))
+        batch, = list_history(self.root)
+        self.assertFalse(undo_batch(self.root, batch.id, ()).moved)
+        self.assertFalse(a.exists() or b.exists())
+        undo_batch(self.root, batch.id, batch.items[:1])
+        for selection in (batch.items, [batch.items[1]] * 2):
+            with self.assertRaises(ValueError):
+                undo_batch(self.root, batch.id, selection)
+            self.assertFalse(b.exists())
+        undo_last(self.root)
+        with self.assertRaises(ValueError):
+            undo_batch(self.root, batch.id)
+
+    def test_batch_identifier_cannot_be_a_path(self):
+        self.put("a.jpg")
+        apply_plan(preview(self.root))
+        batch, = list_history(self.root)
+        for invalid in ("", f"../{history.HISTORY}/{batch.id}", batch.id + ".json"):
+            with self.assertRaises(ValueError):
+                undo_batch(self.root, invalid)
+        self.assertEqual(list_history(self.root), (batch,))
+
     def test_partial_undo_keeps_only_conflicts_for_retry(self):
         original = self.put("a.jpg", b"original")
         other = self.put("b.pdf")
@@ -159,6 +257,8 @@ class OrganizerTests(unittest.TestCase):
             with self.subTest(data=data):
                 batch.write_text(data, encoding="utf-8")
                 with self.assertRaises(ValueError):
+                    list_history(self.root)
+                with self.assertRaises(ValueError):
                     undo_last(self.root)
                 self.assertTrue(all(i.target.exists() for i in items))
                 self.assertEqual(batch.read_text(encoding="utf-8"), data)
@@ -169,6 +269,8 @@ class OrganizerTests(unittest.TestCase):
         with history.session(self.root, create=True):
             with self.assertRaises(OSError):
                 apply_plan(plan)
+            with self.assertRaises(OSError):
+                list_history(self.root)
         self.assertTrue(source.exists())
         self.assertEqual(len(apply_plan(plan).moved), 1)
 
@@ -209,11 +311,28 @@ class OrganizerTests(unittest.TestCase):
         plan = preview(self.root)
         outside = self.junction(history.HISTORY)
         with self.assertRaises(ValueError):
+            list_history(self.root)
+        with self.assertRaises(ValueError):
             apply_plan(plan)
         with self.assertRaises(ValueError):
             undo_last(self.root)
         self.assertTrue(source.exists())
         self.assertEqual(list(outside.iterdir()), [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows junctions")
+    def test_undo_rejects_swapped_folder_even_if_file_identity_matches(self):
+        source = self.put("a.jpg")
+        apply_plan(preview(self.root))
+        batch, = list_history(self.root)
+        folder = self.root / "图片"
+        staged = self.root / "staged"
+        folder.rename(staged)
+        outside = self.junction("图片")
+        (staged / "a.jpg").rename(outside / "a.jpg")
+        self.assertTrue(undo_batch(self.root, batch.id, batch.items).errors)
+        self.assertTrue((outside / "a.jpg").exists())
+        self.assertFalse(source.exists())
+        self.assertEqual(list_history(self.root), (batch,))
 
     def test_symlink_source_is_ignored(self):
         outside = self.root.parent / "outside.jpg"

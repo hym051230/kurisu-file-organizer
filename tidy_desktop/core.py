@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional, Sequence
 
 from . import history
 from .files import (
@@ -10,6 +10,8 @@ from .files import (
     stamp_of, validate_item,
 )
 from .rules import DEFAULT_RULES, Rules, is_valid_folder, match_rule
+
+Progress = Optional[Callable[[int, int], None]]
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,13 @@ class Report:
     moved: tuple[Item, ...]
     skipped: int
     errors: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Batch:
+    id: str
+    items: tuple[Item, ...]
+    timestamp: float
 
 
 def _root(path: Path) -> Path:
@@ -90,7 +99,7 @@ def preview(root: Path, rules: Rules = DEFAULT_RULES, *,
     return Plan(root, tuple(items), skipped, tuple(errors))
 
 
-def apply_plan(plan: Plan) -> Report:
+def apply_plan(plan: Plan, progress: Progress = None) -> Report:
     """执行界面里展示的确切计划，任何一项失败都不会覆盖或重命名其他文件。"""
     root = _root(plan.root)
     moved, errors = [], list(plan.errors)
@@ -101,7 +110,7 @@ def apply_plan(plan: Plan) -> Report:
         for item in plan.items:
             validate_item(root, item)
         history.save(batch, plan.items)
-        for item in plan.items:
+        for done, item in enumerate(plan.items, 1):
             try:
                 item.target.parent.mkdir(exist_ok=True)
                 require_directory(item.target.parent)
@@ -109,6 +118,8 @@ def apply_plan(plan: Plan) -> Report:
                 moved.append(item)
             except (OSError, ValueError) as exc:
                 errors.append(_message(item.source, exc))
+            if progress is not None:
+                progress(done, len(plan.items))
         if len(moved) < len(plan.items):
             try:
                 history.save(batch, moved)
@@ -117,15 +128,52 @@ def apply_plan(plan: Plan) -> Report:
     return Report(tuple(moved), plan.skipped, tuple(errors))
 
 
-def undo_last(root: Path) -> Report:
-    """只撤销最近一批，失败项留在原记录中，解决冲突后可以重试。"""
+def list_history(root: Path) -> tuple[Batch, ...]:
+    """按新到旧返回仍可撤销的批次，浏览时不创建目录或锁文件。"""
     root = _root(root)
-    moved, remaining, errors = [], [], []
+    with history.session(root, create=False, read_only=True) as directory:
+        return tuple(
+            Batch(path.stem, tuple(history.read(path)), int(path.stem[6:]) / 1e9)
+            for path in history.batches(directory)
+        )
+
+
+def undo_last(root: Path, progress: Progress = None) -> Report:
+    """撤销最新一批。若没有历史则返回空报告。"""
+    return _undo(_root(root), None, None, progress)
+
+
+def undo_batch(root: Path, batch_id: str, selected: Optional[Sequence[Item]] = None,
+               progress: Progress = None) -> Report:
+    """撤销指定批次的全部或部分项目。只接受历史记录中原方向的项目。"""
+    if not isinstance(batch_id, str) or not batch_id:
+        raise ValueError("批次编号无效")
+    return _undo(_root(root), batch_id, selected, progress)
+
+
+def _undo(root: Path, batch_id: Optional[str], selected: Optional[Sequence[Item]],
+          progress: Progress) -> Report:
     with history.session(root, create=False) as directory:
-        batch = history.latest(directory) if directory else None
+        # 只在已验证的批次中查找编号，绝不将外部输入拼接成路径。
+        batch = next((p for p in history.batches(directory)
+                      if batch_id is None or p.stem == batch_id), None)
         if batch is None:
+            if batch_id is not None:
+                raise ValueError("找不到该批次，请刷新历史记录")
             return Report((), 0, ())
-        for item in history.read(batch):
+        items = history.read(batch)
+        chosen = set(items if selected is None else selected)
+        if selected is not None and (len(chosen) != len(selected) or not chosen.issubset(items)):
+            raise ValueError("所选文件重复或记录已变更，请刷新后再试")
+        if not chosen:
+            return Report((), len(items), ())
+
+        moved, remaining, errors = [], [], []
+        done = 0
+        for item in items:
+            if item not in chosen:
+                remaining.append(item)
+                continue
             try:
                 # 上次操作可能被中断，原文件仍在原位时无需再移动。
                 try:
@@ -141,8 +189,12 @@ def undo_last(root: Path) -> Report:
             except (OSError, ValueError) as exc:
                 remaining.append(item)
                 errors.append(_message(item.target, exc))
+            finally:
+                done += 1
+                if progress is not None:
+                    progress(done, len(chosen))
         try:
             history.save(batch, remaining)
         except OSError:
             errors.append("无法更新撤销记录，请检查目录权限")
-    return Report(tuple(moved), 0, tuple(errors))
+    return Report(tuple(moved), len(items) - len(chosen), tuple(errors))
