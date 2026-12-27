@@ -88,8 +88,8 @@ class HistoryDialog:
         top.pack(fill="x", pady=(0, 12))
         ui.label(top, "整理批次", 17, bold=True).pack(side="left")
         self.picker = ttk.Combobox(top, state="readonly", width=36, font=(FONT, -14),
-                                   values=[f"{local_time(b.timestamp, True)}  ·  {len(b.items)} 个文件"
-                                           for b in batches])
+                                   values=[f"#{i}   {local_time(b.timestamp, True)}  ·  {len(b.items)} 个文件"
+                                           for i, b in enumerate(batches, 1)])
         self.picker.pack(side="left", padx=15)
         self.picker.current(0)
         self.picker.bind("<<ComboboxSelected>>", self.load)

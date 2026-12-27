@@ -1,22 +1,11 @@
 """助手图片只从本机加载。辉光管与文件图标由控件绘制。"""
 
-import os
 from pathlib import Path
 import struct
 import tkinter as tk
 from tempfile import NamedTemporaryFile
 
-from .files import eligible, require_directory
-
-
-def config_dir():
-    windows = os.name == "nt"
-    config = os.environ.get("LOCALAPPDATA" if windows else "XDG_CONFIG_HOME")
-    if config and Path(config).is_absolute():
-        base = Path(config)
-    else:
-        base = Path.home() / ("AppData/Local" if windows else ".config")
-    return base / "KurisuAssistant"
+from .files import config_dir, eligible, require_directory
 
 
 def picture(master, path, install=False):
@@ -34,15 +23,14 @@ def picture(master, path, install=False):
         dest = config_dir() / "portrait.png"
         dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         require_directory(dest.parent)
-        with NamedTemporaryFile(dir=dest.parent, delete=False) as stream:
-            temp = Path(stream.name)
-            try:
+        temporary = NamedTemporaryFile(dir=dest.parent, delete=False)
+        temp = Path(temporary.name)
+        try:
+            with temporary as stream:
                 stream.write(data)
-                stream.close()
-                temp.replace(dest)
-            finally:
-                stream.close()
-                temp.unlink(missing_ok=True)
+            temp.replace(dest)
+        finally:
+            temp.unlink(missing_ok=True)
     return photo
 
 

@@ -5,10 +5,22 @@ import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Sequence
 
 from .rules import is_ignored, is_valid_folder
 
 Stamp = tuple[int, int, int, int]
+
+
+def config_dir() -> Path:
+    """只返回本机配置目录，不在预览时创建任何文件。"""
+    windows = os.name == "nt"
+    config = os.environ.get("LOCALAPPDATA" if windows else "XDG_CONFIG_HOME")
+    if config and Path(config).is_absolute():
+        base = Path(config)
+    else:
+        base = Path.home() / ("AppData/Local" if windows else ".config")
+    return base / "KurisuAssistant"
 
 
 @dataclass(frozen=True)
@@ -38,6 +50,33 @@ def require_directory(path: Path) -> None:
         raise ValueError(f"需要普通文件夹，不能是链接或文件「{path.name}」")
 
 
+def destination(root: Path, parts: Sequence[str]) -> Path:
+    """逐段校验后再拼接，避免路径库折叠空段、点号或解释绝对路径。"""
+    if (not isinstance(parts, (tuple, list)) or not 1 <= len(parts) <= 5
+            or not all(is_valid_folder(part) for part in parts)):
+        raise ValueError("无效的分类目录")
+    return root.joinpath(*parts)
+
+
+def require_tree(root: Path, folder: Path, *, create: bool = False) -> None:
+    """检查每层目录，不能跳过父目录直接访问链接指向的位置。"""
+    require_directory(root)
+    current = root
+    for part in folder.relative_to(root).parts:
+        if not is_valid_folder(part):
+            raise ValueError("无效的分类目录")
+        child = current / part
+        try:
+            require_directory(child)
+        except FileNotFoundError:
+            if not create:
+                raise
+            require_tree(root, current)
+            child.mkdir(exist_ok=True)
+            require_directory(child)
+        current = child
+
+
 def stamp_of(info: os.stat_result) -> Stamp:
     # Windows 旧版 Python 只提供 32 位卷号，新版使用完整卷号。
     device = info.st_dev & 0xFFFFFFFF if os.name == "nt" else info.st_dev
@@ -52,19 +91,22 @@ def eligible(info: os.stat_result) -> bool:
 
 def numbered(name: str, number: int, suffix: str) -> str:
     # 从原文件名中取后缀，保留原始大小写和多段扩展名。
+    if not suffix:
+        return f"{name} ({number})"
     parts = name.rsplit(".", suffix.count("."))
     return f"{parts[0]} ({number}).{'.'.join(parts[1:])}"
 
 
 def validate_item(root: Path, item: Item) -> None:
-    """只接受从根目录移入一级分类目录的记录，禁止历史记录指定任意路径。"""
+    """只接受从根目录移入分类目录的记录，禁止历史记录指定任意路径。"""
     src, dst = item.source, item.target
-    if (src.parent != root or dst.parent.parent != root
-            or not is_valid_folder(dst.parent.name) or is_ignored(src.name)
+    destination(root, dst.parent.relative_to(root).parts)
+    if (src.parent != root or is_ignored(src.name)
             or any(not is_valid_folder(name) for name in (src.name, dst.name))):
         raise ValueError("不安全的文件名或分类路径")
     if dst.name != src.name:
-        markers = re.finditer(r" \([1-9][0-9]*\)(?=\.)", dst.name)
+        boundary = r"(?=\.)" if src.suffix else "$"
+        markers = re.finditer(r" \([1-9][0-9]*\)" + boundary, dst.name)
         if not any(dst.name[:m.start()] + dst.name[m.end():] == src.name for m in markers):
             raise ValueError("目标名称与原始文件不符")
 

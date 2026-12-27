@@ -1,5 +1,6 @@
 """Exercise complete organize/undo cycles inside disposable directories."""
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -9,11 +10,18 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tidy_desktop import history
+from tidy_desktop import history, profiles
 from tidy_desktop.core import apply_plan, list_history, preview, undo_batch, undo_last
 
 
 class OrganizerTests(unittest.TestCase):
+    nested = profiles.Profile(
+        "归档", {}, archive="year_month",
+        smart=(profiles.SmartRule("项目/文稿/定稿", profiles.Group(
+            "all", (profiles.Condition("min_size", "0"),)
+        )),),
+    )
+
     def setUp(self):
         sandbox = TemporaryDirectory()
         self.addCleanup(sandbox.cleanup)
@@ -86,6 +94,58 @@ class OrganizerTests(unittest.TestCase):
         self.assertEqual(plan.items[0].source, source)
         self.assertEqual(plan.items[0].target, self.root / "分类/b.ABC")
 
+    def test_nested_profile_preserves_extensionless_files_and_history(self):
+        source = self.put("README")
+        instant = datetime(2024, 3, 10, 12).timestamp()
+        os.utime(source, (instant, instant))
+        old = self.put("项目/文稿/定稿/2024/03/README", b"old")
+        plan = preview(self.root, profile=self.nested)
+        self.assertFalse(plan.errors)
+        target = old.parent / "README (1)"
+        self.assertEqual(plan.items[0].target, target)
+        self.assertFalse(apply_plan(plan).errors)
+        self.assertEqual(target.read_bytes(), b"sample")
+        batch, = list_history(self.root)
+        self.assertEqual(batch.items, plan.items)
+        self.assertFalse(undo_batch(self.root, batch.id).errors)
+        self.assertEqual(source.read_bytes(), b"sample")
+        self.assertEqual(old.read_bytes(), b"old")
+
+    def test_profile_excludes_rules_store_hidden_and_temporary_files(self):
+        store = self.put("profiles.json")
+        rules = self.put("rules.json")
+        self.put(".hidden")
+        self.put("unfinished.tmp")
+        source = self.put("note.txt")
+        with patch.object(profiles, "default_path", return_value=store):
+            plan = preview(self.root, profile=self.nested, exclude=rules)
+        self.assertEqual([i.source for i in plan.items], [source])
+        self.assertFalse((self.root / "项目").exists())
+
+    def test_intermediate_link_blocks_preview_and_creation(self):
+        source = self.put("a.pdf")
+        plan = preview(self.root, profile=self.nested)
+        (self.root / "项目").mkdir()
+        outside = self.root.parent / "outside"
+        outside.mkdir()
+        self.link("项目/文稿", outside)
+        self.assertTrue(preview(self.root, profile=self.nested).errors)
+        self.assertTrue(apply_plan(plan).errors)
+        self.assertTrue(source.exists())
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_old_one_level_journal_remains_undoable(self):
+        source = self.put("a.jpg")
+        item, = preview(self.root).items
+        item.target.parent.mkdir()
+        source.rename(item.target)
+        legacy = [["a.jpg", "图片", "a.jpg", item.stamp]]
+        self.put(f"{history.HISTORY}/batch-00000000000000000001.json",
+                 json.dumps(legacy).encode("utf-8"))
+        self.assertEqual(list_history(self.root)[0].items, (item,))
+        self.assertFalse(undo_last(self.root).errors)
+        self.assertTrue(source.exists())
+
     def test_collision_reserves_existing_and_planned_names(self):
         old = self.put("文档/a.pdf", b"old")
         self.put("a (1).pdf", b"first")
@@ -110,6 +170,25 @@ class OrganizerTests(unittest.TestCase):
         other = self.put("remaining.unknown")
         self.assertFalse(apply_plan(preview(self.root)).moved)
         self.assertEqual(list(self.root.iterdir()), [other])
+
+    def test_never_organize_undo_metadata(self):
+        source = self.put("note.txt")
+        apply_plan(preview(self.root))
+        with self.assertRaises(ValueError):
+            preview(self.root / history.HISTORY, {"配置": (".json",)})
+        self.assertEqual(undo_last(self.root).moved[0].target, source)
+
+    def test_reject_invalid_size_in_history(self):
+        self.put("item.txt")
+        item = apply_plan(preview(self.root)).moved[0]
+        path = history.latest(self.root / history.HISTORY)
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        for size in (-1, 2**1000):
+            rows[0][3][2] = size
+            path.write_text(json.dumps(rows), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                undo_last(self.root)
+            self.assertTrue(item.target.exists())
 
     def test_stale_plan_leaves_changed_files_alone_and_continues(self):
         changed = self.put("a.jpg")
@@ -252,8 +331,12 @@ class OrganizerTests(unittest.TestCase):
         items = apply_plan(preview(self.root)).moved
         batch = history.latest(self.root / history.HISTORY)
         rows = json.loads(batch.read_text(encoding="utf-8"))
-        rows[1][1] = "../outside"
-        for data in ("[", json.dumps(rows)):
+        cases = ["["]
+        for unsafe in ("../outside", [], ["a", "."], ["..", "folder"],
+                       ["a", ".tidy-desktop"], ["a/b"], ["x"] * 6):
+            rows[1][1] = unsafe
+            cases.append(json.dumps(rows))
+        for data in cases:
             with self.subTest(data=data):
                 batch.write_text(data, encoding="utf-8")
                 with self.assertRaises(ValueError):
@@ -306,6 +389,19 @@ class OrganizerTests(unittest.TestCase):
         self.assertEqual(list(outside.iterdir()), [])
 
     @unittest.skipUnless(os.name == "nt", "Windows junctions")
+    def test_intermediate_junction_blocks_nested_undo(self):
+        source = self.put("a.jpg")
+        item, = apply_plan(preview(self.root, profile=self.nested)).moved
+        parent = self.root / "项目/文稿"
+        staged = self.root / "staged"
+        parent.rename(staged)
+        outside = self.junction("项目/文稿")
+        (staged / "定稿").rename(outside / "定稿")
+        self.assertTrue(undo_last(self.root).errors)
+        self.assertTrue((outside / item.target.relative_to(parent)).exists())
+        self.assertFalse(source.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows junctions")
     def test_junction_cannot_redirect_history(self):
         source = self.put("a.jpg")
         plan = preview(self.root)
@@ -318,6 +414,12 @@ class OrganizerTests(unittest.TestCase):
             undo_last(self.root)
         self.assertTrue(source.exists())
         self.assertEqual(list(outside.iterdir()), [])
+        batch = self.root / history.HISTORY / "batch-00000000000000000001.json"
+        protected = outside / batch.name
+        protected.write_bytes(b"unrelated")
+        with self.assertRaises(ValueError):
+            history.save(batch, ())
+        self.assertEqual(protected.read_bytes(), b"unrelated")
 
     @unittest.skipUnless(os.name == "nt", "Windows junctions")
     def test_undo_rejects_swapped_folder_even_if_file_identity_matches(self):

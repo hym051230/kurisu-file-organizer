@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Optional, Sequence
 
-from .files import Item, eligible, require_directory, validate_item
+from .files import Item, destination, eligible, require_directory, validate_item
 from .rules import is_valid_folder
 
 HISTORY = ".tidy-desktop"
@@ -74,13 +74,25 @@ def new_batch(directory: Path) -> Path:
     return directory / f"batch-{max(counter, time.time_ns()):020d}.json"
 
 
+def _check_batch(batch: Path) -> None:
+    if batch.parent.name != HISTORY or not _BATCH.fullmatch(batch.name):
+        raise ValueError("无效的撤销记录路径")
+    require_directory(batch.parent.parent)
+    require_directory(batch.parent)
+
+
 def save(batch: Path, items: Sequence[Item]) -> None:
     """首次移动前写入完整计划，后续更新仅保留尚可撤销的项目。"""
+    _check_batch(batch)
     if not items:
         batch.unlink(missing_ok=True)
         return
-    rows = [[item.source.name, item.target.parent.name, item.target.name, item.stamp]
-            for item in items]
+    rows = []
+    for item in items:
+        parts = item.target.parent.relative_to(batch.parent.parent).parts
+        # 一级分类保留原有格式，多级分类以数组记录，避免平台分隔符差异。
+        folder = parts[0] if len(parts) == 1 else parts
+        rows.append([item.source.name, folder, item.target.name, item.stamp])
     temporary = NamedTemporaryFile(dir=batch.parent, mode="w", encoding="utf-8", delete=False)
     path = Path(temporary.name)
     try:
@@ -94,6 +106,7 @@ def save(batch: Path, items: Sequence[Item]) -> None:
 
 
 def read(batch: Path) -> list[Item]:
+    _check_batch(batch)
     if not eligible(batch.lstat()):
         raise ValueError("撤销记录必须是普通文件")
     root = batch.parent.parent
@@ -107,11 +120,13 @@ def read(batch: Path) -> list[Item]:
             if not isinstance(row, list):
                 raise ValueError
             source, folder, target, stamp = row
-            if (not all(is_valid_folder(s) for s in (source, folder, target))
+            if (not is_valid_folder(source) or not is_valid_folder(target)
                     or not isinstance(stamp, list) or len(stamp) != 4
-                    or not all(type(n) is int for n in stamp)):
+                    or not all(type(n) is int for n in stamp)
+                    or not 0 <= stamp[2] < 2 ** 63):
                 raise ValueError
-            item = Item(root / source, root / folder / target, tuple(stamp))
+            parent = destination(root, (folder,) if isinstance(folder, str) else folder)
+            item = Item(root / source, parent / target, tuple(stamp))
             validate_item(root, item)
             if item.source in sources or item.target in targets:
                 raise ValueError

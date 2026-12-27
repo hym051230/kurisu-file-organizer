@@ -6,9 +6,10 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import TITLE, __version__, art, dialogs, drop
+from . import TITLE, __version__, art, dialogs, drop, profiles
 from .core import apply_plan, list_history, preview, undo_batch, undo_last
-from .rules import DEFAULT_RULES, load_rules
+from .library import Library
+from .smart_editor import describe
 from .widgets import FONT, THEMES, Style, category_color, fit_columns, size_text, system_dark, table
 
 
@@ -18,8 +19,11 @@ class Organizer:
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.busy = False
         self.folder = self.plan = None
-        self.rules = DEFAULT_RULES
-        self.rule_path = None
+        try:
+            self.options = profiles.available()
+        except (OSError, ValueError):
+            self.options = profiles.PRESETS
+        self.profile = self.options[0]
         self.checked = set()
         self.sort_key, self.descending = "文件名", False
         self.theme = THEMES[0]
@@ -31,7 +35,8 @@ class Organizer:
         except (OSError, ValueError, tk.TclError):
             pass
         window.title(f"{TITLE}    v{__version__}")
-        window.geometry("1060x718")
+        height = min(718, max(625, window.winfo_screenheight() - 95))
+        window.geometry(f"1060x{height}")
         window.minsize(900, 625)
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.bind("<F5>", lambda _: self.refresh())
@@ -73,9 +78,14 @@ class Organizer:
         self.photo_button = ui.button(header, "更换助手图片" if self.photo else "设置助手图片",
                                       self.change_photo)
         self.photo_button.pack(side="right", padx=10)
-        self.rule_button = ui.button(header, "自定义规则" if self.rule_path else "分类规则",
-                                     self.show_rules)
+        self.rule_button = ui.button(header, "管理方案", self.show_rules)
         self.rule_button.pack(side="right")
+        self.profile_box = ttk.Combobox(header, state="readonly", font=(FONT, -14), width=13,
+                                        values=[p.name for p in self.options])
+        self.profile_box.current(self.options.index(self.profile))
+        self.profile_box.bind("<<ComboboxSelected>>", self.switch_profile)
+        self.profile_box.pack(side="right", padx=(4, 8))
+        ui.label(header, "方案", 13, ui.muted).pack(side="right")
         tk.Frame(self.window, bg=ui.edge, height=1).pack(fill="x")
         self.body = tk.Frame(self.window, bg=ui.bg)
         self.body.pack(expand=True, fill="both", padx=23, pady=19)
@@ -144,7 +154,7 @@ class Organizer:
         desc = "也可以拖入一个文件夹，先检查预览再移动。" if self.drag else "先检查预览，确认后才会移动文件。"
         ui.label(center, desc, 13, ui.muted).pack(anchor="w")
         tk.Frame(center, height=1, bg=ui.edge).pack(fill="x", pady=21)
-        ui.label(center, "按类型分类     ·     重名自动编号     ·     逐项撤销",
+        ui.label(center, "嵌套分类     ·     日期归档     ·     逐项撤销",
                  13, ui.muted).pack(anchor="w")
 
     def _resize_poster(self, event):
@@ -172,7 +182,7 @@ class Organizer:
         self.path_field.pack(side="left", fill="x", expand=True, padx=14)
         footer = tk.Frame(self.workspace, bg=ui.bg)
         footer.pack(side="bottom", fill="x", pady=(14, 0))
-        self.history_button = ui.button(footer, "整理历史", self.browse)
+        self.history_button = ui.button(footer, "世界线记录 · 整理历史", self.browse)
         self.history_button.pack(side="left")
         self.undo_button = ui.button(footer, "撤销上次整理", self.undo)
         self.undo_button.pack(side="left", padx=8)
@@ -181,8 +191,7 @@ class Organizer:
         self.status = ui.label(footer, "", 13, ui.muted)
         self.status.pack(side="right", padx=12)
         self.progress = ttk.Progressbar(self.workspace, mode="indeterminate")
-        self.progress.pack(side="bottom", fill="x")
-        card = ui.card(self.workspace)
+        card = self.card = ui.card(self.workspace)
         card.pack(fill="both", expand=True)
         bar = tk.Frame(card, bg=ui.paper, padx=14, pady=10)
         bar.pack(fill="x")
@@ -202,6 +211,8 @@ class Organizer:
         self.tree.tag_configure("rename", foreground=ui.warning)
         self.tree.tag_configure("off", foreground=ui.muted)
         self.tree.bind("<ButtonRelease-1>", self._click)
+        self.tree.bind("<Button-3>", lambda e: self.explain(self.tree.identify_row(e.y)))
+        self.tree.bind("<Return>", lambda _: self.explain(self.tree.focus()))
         self.tree.bind("<space>", lambda _: self.toggle(self.tree.focus()))
         self.tree.bind("<Control-a>", lambda _: self.select_all())
         self.hint = ui.label(card, "", 15, ui.muted)
@@ -249,7 +260,7 @@ class Organizer:
         self._run("正在预览", self._scan, self._display)
 
     def _scan(self):
-        return preview(self.folder, self.rules, exclude=self.rule_path)
+        return preview(self.folder, profile=self.profile)
 
     def _run(self, text, operation, done):
         self.busy = True
@@ -257,6 +268,7 @@ class Organizer:
         self._buttons()
         self.latest_progress = None
         self.progress.config(mode="indeterminate", value=0)
+        self.progress.pack(before=self.card, side="bottom", fill="x")
         self.progress.start(15)
         task = self.worker.submit(operation)
 
@@ -270,7 +282,7 @@ class Organizer:
                 self.window.after(45, poll)
                 return
             self.progress.stop()
-            self.progress.config(mode="determinate", maximum=1, value=1)
+            self.progress.pack_forget()
             self.busy = False
             try:
                 result = task.result()
@@ -353,6 +365,24 @@ class Organizer:
     def stats(self):
         dialogs.statistics(self.window, self.ui, self.plan.items)
 
+    def explain(self, row):
+        """使用预览快照解释规则，不重新读取或移动任何文件。"""
+        if not row or not self.plan or self.busy:
+            return
+        item = self.plan.items[int(row)]
+        match = profiles.decide(self.profile, item.source, item.stamp[2], item.mtime_ns)
+        if not match:
+            return
+        rule = match.reason
+        reason = describe(rule.when) if isinstance(rule, profiles.SmartRule) else rule
+        note = "为避免同名覆盖，已为目标文件编号。" if item.source.name != item.target.name else ""
+        target = item.target.relative_to(self.folder).as_posix()
+        messagebox.showinfo("D-Mail  ·  分类依据",
+                            f"{item.source.name}    /    {size_text(item.stamp[2])}\n"
+                            f"修改时间   {dialogs.local_time(item.mtime_ns / 1e9)}\n\n"
+                            f"方案   {self.profile.name}\n{reason}\n\n"
+                            f"预计移至   {target}\n{note}", parent=self.window)
+
     def show_errors(self):
         dialogs.issues(self.window, self.ui, "需要处理的项目", self.errors)
 
@@ -361,6 +391,7 @@ class Organizer:
         for control in (self.change, self.reload, self.rule_button, self.undo_button,
                         self.history_button, self.photo_button, self.error_button):
             control.config(state=state)
+        self.profile_box.config(state="disabled" if self.busy else "readonly")
         self.theme_box.config(state="disabled" if self.busy else "readonly")
         active = self.plan and self.plan.items and not self.busy
         count = len(self.checked)
@@ -375,7 +406,7 @@ class Organizer:
         else:
             self.error_button.pack_forget()
         if not self.busy:
-            self.status.config(text="点击文件行切换选择   ·   橙色为重名编号" if active else "")
+            self.status.config(text="单击勾选   ·   右键查看分类依据   ·   橙色为重名编号" if active else "")
 
     def _tags(self, n):
         item = self.plan.items[n]
@@ -453,46 +484,23 @@ class Organizer:
                                                     self.report_progress),
                   lambda result: self._finished("还原", result))
 
-    def show_rules(self):
-        ui = self.ui
-        dialog = tk.Toplevel(self.window, bg=ui.paper, padx=22, pady=18)
-        dialog.title("分类规则")
-        dialog.transient(self.window)
-        dialog.geometry("720x510")
-        dialog.minsize(520, 420)
-        dialog.grab_set()
-        name = self.rule_path.name if self.rule_path else "默认规则"
-        ui.label(dialog, name, 17, bold=True).pack(anchor="w")
-        ui.label(dialog, '导入 UTF-8 JSON 可替换全部规则，例如  {"资料": ["pdf", "txt"]}',
-              13, ui.muted).pack(anchor="w", pady=(7, 16))
-        actions = tk.Frame(dialog, bg=ui.paper)
-        actions.pack(side="bottom", fill="x", pady=(16, 0))
+    def switch_profile(self, _event=None):
+        self.profile = self.options[self.profile_box.current()]
+        self.refresh()
 
-        def update(use_default):
-            path, rules = None, DEFAULT_RULES
-            if not use_default:
-                file = filedialog.askopenfilename(parent=dialog, title="导入规则",
-                                                  filetypes=[("JSON", "*.json")])
-                if not file:
-                    return
-                path = Path(file)
-                try:
-                    rules = load_rules(path)
-                except (ValueError, OSError) as exc:
-                    messagebox.showerror("规则无效", str(exc), parent=dialog)
-                    return
-            self.rules, self.rule_path = rules, path
-            self.rule_button.config(text="自定义规则" if path else "分类规则")
-            dialog.destroy()
+    def select_profile(self, options, current):
+        changed = self.profile != current
+        self.options, self.profile = options, current
+        self.profile_box.configure(values=[p.name for p in options])
+        self.profile_box.current(options.index(current))
+        if changed:
             self.refresh()
 
-        ui.button(actions, "恢复默认", lambda: update(True)).pack(side="left")
-        ui.button(actions, "导入规则…", lambda: update(False), True).pack(side="right")
-        ui.button(actions, "关闭", dialog.destroy).pack(side="right", padx=10)
-        view = table(dialog, [("分类文件夹", 140), ("扩展名", 420)])
-        for folder, extensions in self.rules.items():
-            view.insert("", "end", values=(folder, "   ".join(extensions)))
-        fit_columns(view, 分类文件夹=self.rules, 扩展名=("   ".join(r) for r in self.rules.values()))
+    def show_rules(self):
+        try:
+            self.library = Library(self.window, self.ui, self.profile, self.select_profile)
+        except (ValueError, OSError) as exc:
+            messagebox.showerror("无法读取本机方案", str(exc), parent=self.window)
 
     def close(self):
         if self.busy:

@@ -5,7 +5,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import TITLE, __version__
+from . import TITLE, __version__, profiles
 from .core import apply_plan, preview, undo_last
 from .rules import DEFAULT_RULES, load_rules
 
@@ -36,17 +36,22 @@ def _parse_args(argv):
         allow_abbrev=False,
     )
     group = parser.add_argument_group("参数")
-    group.add_argument("directory", metavar="目录", type=Path, help="只整理该目录的第一层文件")
+    group.add_argument("directory", metavar="目录", nargs="?", type=Path, help="只整理该目录的第一层文件")
     mode = group.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="重新扫描并立即移动文件，无确认提示")
     mode.add_argument("--undo", action="store_true", help="撤销该目录最近一次整理")
-    group.add_argument("--rules", metavar="文件", type=Path, help="用 JSON 文件替换默认分类规则")
+    mode.add_argument("--list-profiles", action="store_true", help="列出内置和本地分类方案，无需指定目录")
+    selection = group.add_mutually_exclusive_group()
+    selection.add_argument("--rules", metavar="文件", type=Path, help="用 JSON 文件替换默认分类规则")
+    selection.add_argument("--profile", metavar="名称", help="使用指定的内置或本地分类方案")
     group.add_argument("--json", action="store_true", help="以 JSON 输出结果，路径相对于所选目录")
     group.add_argument("-h", "--help", action="help", help="显示帮助")
     group.add_argument("--version", action="version", version=f"{TITLE} v{__version__}", help="显示版本")
     args = parser.parse_args(argv)
-    if args.undo and args.rules is not None:
-        parser.error("撤销时不能使用 --rules")
+    if not args.list_profiles and args.directory is None:
+        parser.error("请指定要整理或撤销的目录")
+    if (args.undo or args.list_profiles) and (args.rules is not None or args.profile is not None):
+        parser.error("撤销或列出方案时不能使用 --rules 或 --profile")
     return args
 
 
@@ -55,12 +60,30 @@ def _printable(text: str) -> str:
     return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
 
 
+def _list_profiles(as_json: bool) -> int:
+    names, errors = [], []
+    try:
+        names = [p.name for p in profiles.available()]
+    except (OSError, ValueError) as exc:
+        errors.append(str(exc))
+    if as_json:
+        print(json.dumps(dict(mode="list-profiles", profiles=names, errors=errors)))
+    else:
+        for name in names:
+            print(_printable(name))
+        for error in errors:
+            print(f"错误  {_printable(error)}", file=sys.stderr)
+    return int(bool(errors))
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         return _launch_gui()
 
     args = _parse_args(argv)
+    if args.list_profiles:
+        return _list_profiles(args.json)
     mode = "undo" if args.undo else "apply" if args.apply else "preview"
     try:
         if args.undo:
@@ -68,7 +91,8 @@ def main(argv=None) -> int:
             root = result.moved[0].target.parent if result.moved else args.directory
         else:
             rules = load_rules(args.rules) if args.rules else DEFAULT_RULES
-            plan = preview(args.directory, rules=rules, exclude=args.rules)
+            profile = profiles.find(args.profile) if args.profile is not None else None
+            plan = preview(args.directory, rules=rules, exclude=args.rules, profile=profile)
             root = plan.root
             result = apply_plan(plan) if args.apply else plan
         entries = result.items if mode == "preview" else result.moved

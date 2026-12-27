@@ -4,12 +4,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from . import history
+from . import history, profiles
 from .files import (
-    Item, check_source, eligible, move, numbered, require_directory,
-    stamp_of, validate_item,
+    Item, check_source, destination, eligible, move, numbered,
+    require_directory, require_tree, stamp_of, validate_item,
 )
-from .rules import DEFAULT_RULES, Rules, is_valid_folder, match_rule
+from .rules import DEFAULT_RULES, Rules, is_ignored, match_rule
 
 Progress = Optional[Callable[[int, int], None]]
 
@@ -39,6 +39,8 @@ class Batch:
 def _root(path: Path) -> Path:
     require_directory(path)
     root = path.resolve(strict=True)
+    if any(p.casefold() == history.HISTORY for p in root.parts):
+        raise ValueError("请勿整理撤销记录目录，请选择它的上级文件夹")
     package = Path(__file__).resolve().parent
     if root == root.parent or root in (package, package.parent):
         raise ValueError("请选择具体的资料文件夹，不能整理磁盘根目录或工具自身")
@@ -59,32 +61,44 @@ def _message(source: Path, error: Exception) -> str:
     return f"{source.name} · {reason}"
 
 
-def _occupied(folder: Path) -> set[str]:
+def _occupied(root: Path, folder: Path) -> set[str]:
     try:
-        require_directory(folder)
+        require_tree(root, folder)
     except FileNotFoundError:
         return set()
     return {file.name.casefold() for file in folder.iterdir()}
 
 
 def preview(root: Path, rules: Rules = DEFAULT_RULES, *,
-            exclude: Optional[Path] = None) -> Plan:
+            exclude: Optional[Path] = None,
+            profile: Optional[profiles.Profile] = None) -> Plan:
     root = _root(root)
-    exclude = exclude.resolve() if exclude is not None else None
+    store = profiles.default_path()
+    excluded = {store, store.with_name("portrait.png")}
+    if exclude is not None:
+        excluded.add(exclude.resolve())
+    if profile is not None:
+        profile = profiles.validate(profile)
     items, errors = [], []
     reserved = {}
     skipped = 0
     for path in sorted(root.iterdir(), key=lambda p: (p.name.casefold(), p.name)):
         try:
-            folder, suffix = match_rule(path.name, rules)
-            if not folder or path == exclude or not eligible(info := path.lstat()):
+            if path in excluded or is_ignored(path.name) or not eligible(info := path.lstat()):
                 skipped += 1
                 continue
-            if not is_valid_folder(folder):
-                raise ValueError("无效的分类目录")
-            dest = root / folder
+            if profile is None:
+                folder, suffix = match_rule(path.name, rules)
+                route = ((folder,), suffix) if folder else None
+            else:
+                route = profiles.route(profile, path, info.st_size, info.st_mtime_ns)
+            if route is None:
+                skipped += 1
+                continue
+            parts, suffix = route
+            dest = destination(root, parts)
             if dest not in reserved:
-                reserved[dest] = _occupied(dest)
+                reserved[dest] = _occupied(root, dest)
             taken = reserved[dest]
             name, index = path.name, 0
             while name.casefold() in taken:
@@ -112,8 +126,8 @@ def apply_plan(plan: Plan, progress: Progress = None) -> Report:
         history.save(batch, plan.items)
         for done, item in enumerate(plan.items, 1):
             try:
-                item.target.parent.mkdir(exist_ok=True)
-                require_directory(item.target.parent)
+                check_source(item)
+                require_tree(root, item.target.parent, create=True)
                 move(item)
                 moved.append(item)
             except (OSError, ValueError) as exc:
@@ -123,7 +137,7 @@ def apply_plan(plan: Plan, progress: Progress = None) -> Report:
         if len(moved) < len(plan.items):
             try:
                 history.save(batch, moved)
-            except OSError:
+            except (OSError, ValueError):
                 errors.append("无法更新撤销记录，已保留完整计划")
     return Report(tuple(moved), plan.skipped, tuple(errors))
 
@@ -182,7 +196,7 @@ def _undo(root: Path, batch_id: Optional[str], selected: Optional[Sequence[Item]
                     pass
                 else:
                     continue
-                require_directory(item.target.parent)
+                require_tree(root, item.target.parent)
                 reverse = item.reverse()
                 move(reverse)
                 moved.append(reverse)
@@ -195,6 +209,6 @@ def _undo(root: Path, batch_id: Optional[str], selected: Optional[Sequence[Item]
                     progress(done, len(chosen))
         try:
             history.save(batch, remaining)
-        except OSError:
+        except (OSError, ValueError):
             errors.append("无法更新撤销记录，请检查目录权限")
     return Report(tuple(moved), len(items) - len(chosen), tuple(errors))
