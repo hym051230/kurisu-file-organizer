@@ -20,6 +20,11 @@ python -m tidy_desktop 目录 --undo     撤销上一次整理
 内置「票据归档」只整理文件名含发票或报销单的 PDF，按修改时间分年、月归档。
 python -m tidy_desktop --list-profiles           列出内置和本机保存的方案
 python -m tidy_desktop 目录 --profile 票据归档   预览嵌套分类
+python -m tidy_desktop 目录 --scan               只读扫描磁盘占用和重复文件
+python -m tidy_desktop --scan --help              查看扫描参数
+
+「自动整理」仅运行已明确启用的任务。收至托盘后继续运行，退出停止运行。
+「空间管理」默认包括子目录。回收仅在受支持的 Windows 本机磁盘上，经复核后执行。
 
 可直接拖入一个文件夹预览（Windows）。点击表头排序，在空间统计中查看占用。
 整理历史支持按批次、按文件还原。图片可由设置助手图片单独导入，本地保存。
@@ -27,4 +32,4 @@ python -m tidy_desktop 目录 --profile 票据归档   预览嵌套分类
 """
 
 TITLE = "红莉栖助手 · 电脑文件整理工具"
-__version__ = "0.4.0"
+__version__ = "0.5.0"

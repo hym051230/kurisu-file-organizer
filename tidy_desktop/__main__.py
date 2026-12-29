@@ -45,6 +45,7 @@ def _parse_args(argv):
     selection.add_argument("--rules", metavar="文件", type=Path, help="用 JSON 文件替换默认分类规则")
     selection.add_argument("--profile", metavar="名称", help="使用指定的内置或本地分类方案")
     group.add_argument("--json", action="store_true", help="以 JSON 输出结果，路径相对于所选目录")
+    group.add_argument("--scan", action="store_true", help="只读空间分析，使用 --scan --help 查看参数")
     group.add_argument("--background", action="store_true", help="单独使用，在 Windows 托盘中启动助手")
     group.add_argument("-h", "--help", action="help", help="显示帮助")
     group.add_argument("--version", action="version", version=f"{TITLE} v{__version__}", help="显示版本")
@@ -83,6 +84,9 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         return _launch_gui()
+    if "--scan" in argv:
+        from .scan_cli import main as scan_main
+        return scan_main(argv)
     if list(argv) == ["--background"]:
         return _launch_gui(background=True)
 

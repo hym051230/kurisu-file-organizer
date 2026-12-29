@@ -73,15 +73,22 @@ class Background:
         else:
             messagebox.showwarning("托盘不可用", "可以最小化主窗口继续运行。", parent=self.window)
 
+    def modal(self):
+        # ttk 的下拉列表由 Tcl 创建，没有对应的 Python 控件。此时跳过本次轮询。
+        try:
+            return self.window.grab_current()
+        except KeyError:
+            return self.window
+
     def show(self):
         self.window.deiconify()
         self.window.lift()
-        modal = self.window.grab_current()
+        modal = self.modal()
         if modal:
             modal.lift()
 
     def quit(self):
-        if self.app.busy or self.window.grab_current():
+        if self.app.busy or self.modal():
             self.show()
             return
         self.app.close()
@@ -142,7 +149,7 @@ class Background:
     def poll(self):
         self.timer = None
         panel = getattr(self.app, "task_panel", None)
-        modal = self.window.grab_current()
+        modal = self.modal()
         if self.future is not None and self.future.done():
             future, self.future = self.future, None
             try:

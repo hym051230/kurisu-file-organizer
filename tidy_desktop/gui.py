@@ -12,6 +12,7 @@ from . import TITLE, __version__, art, dialogs, drop, profiles, tasks
 from .background import Background
 from .core import apply_plan, list_history, preview, undo_batch, undo_last
 from .library import Library
+from .space import SpacePanel
 from .smart_editor import describe
 from .widgets import FONT, THEMES, Style, category_color, fit_columns, size_text, system_dark, table
 
@@ -51,7 +52,7 @@ class Organizer:
         self.timer = window.after(2500, self.check_theme)
 
     def check_theme(self):
-        if (self.theme == THEMES[0] and not self.busy and not self.window.grab_current()
+        if (self.theme == THEMES[0] and not self.busy and not self.runtime.modal()
                 and system_dark() != self.ui.dark):
             self.build()
         self.timer = self.window.after(2500, self.check_theme)
@@ -97,6 +98,8 @@ class Organizer:
         self.toolbar.pack(fill="x")
         self.auto_button = ui.button(self.toolbar, "自动整理", self.show_tasks)
         self.auto_button.pack(side="left")
+        self.space_button = ui.button(self.toolbar, "空间管理", self.show_space)
+        self.space_button.pack(side="left", padx=(8, 0))
         self.auto_status = ui.label(self.toolbar, "", 13, ui.muted)
         self.auto_status.pack(side="left", padx=14)
         self.tray_button = ui.button(self.toolbar, "收至托盘", self.runtime.hide)
@@ -136,6 +139,11 @@ class Organizer:
     def show_tasks(self):
         self.task_panel = tasks.TaskPanel(self)
 
+    def show_space(self):
+        if not self.busy and not self.runtime.modal():
+            self.runtime.stop.set()
+            self.space = SpacePanel(self)
+
     def change_photo(self):
         path = filedialog.askopenfilename(parent=self.window, title="选择本机助手图片",
                                            filetypes=[("PNG 图片", "*.png")])
@@ -154,7 +162,7 @@ class Organizer:
         self.welcome.pack(fill="both", expand=True)
         bottom = tk.Frame(self.welcome, bg=ui.bg)
         bottom.pack(side="bottom", fill="x", pady=(14, 0))
-        ui.label(bottom, "●  本机运行     /     只扫描第一层     /     不覆盖已有文件", 13,
+        ui.label(bottom, "●  本机运行     /     整理只移动第一层文件     /     不覆盖已有文件", 13,
                  ui.muted).pack(side="left")
         ui.label(bottom, "FUTURE GADGET LAB   ·   No.004", 12, ui.muted).pack(side="right")
         panel = ui.card(self.welcome)
@@ -272,7 +280,7 @@ class Organizer:
             self.build()
 
     def open_folder(self, path):
-        if self.busy or self.window.grab_current():
+        if self.busy or self.runtime.modal():
             return
         self.folder = path
         self.errors = ()
@@ -286,7 +294,7 @@ class Organizer:
         self.path_field.xview_moveto(1)
 
     def refresh(self, keep_errors=False):
-        if not self.folder or self.busy or self.window.grab_current():
+        if not self.folder or self.busy or self.runtime.modal():
             return
         if not keep_errors:
             self.errors = ()
@@ -431,7 +439,7 @@ class Organizer:
         state = "disabled" if self.busy else "normal"
         for control in (self.change, self.reload, self.rule_button, self.undo_button,
                         self.history_button, self.photo_button, self.error_button,
-                        self.auto_button, self.tray_button):
+                        self.auto_button, self.tray_button, self.space_button):
             control.config(state=state)
         self.profile_box.config(state="disabled" if self.busy else "readonly")
         self.theme_box.config(state="disabled" if self.busy else "readonly")

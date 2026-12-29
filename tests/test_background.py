@@ -159,6 +159,16 @@ class BackgroundTests(unittest.TestCase):
             self.notice.showwarning.assert_called_once()
         self.assertFalse(files.config_dir().exists())
 
+    def test_native_combobox_popup_does_not_stop_polling(self):
+        self.rt.replace([automation.Task(self.folder, enabled=True)])
+        with patch.object(self.window, "grab_current", side_effect=KeyError("popdown")):
+            self.rt.poll()
+            self.assertIsNone(self.rt.future)
+            self.assertTrue(self.rt.timer)
+            self.cancel_timer()
+        self.tick(0)
+        self.assertTrue(self.rt.engine.samples)
+
     def test_stale_changes_do_not_overwrite_another_instance(self):
         other = automation.Task(self.folder, mode="daily")
         automation.save_tasks((other,))
