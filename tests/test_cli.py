@@ -44,6 +44,13 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(cli.main([]), 0)
             launch.assert_called_once_with()
 
+    def test_background_only_starts_gui(self):
+        with patch.object(cli, "_launch_gui", return_value=0) as launch:
+            self.assertEqual(cli.main(["--background"]), 0)
+            launch.assert_called_once_with(background=True)
+        self.run_cli("--background", "--apply", status=2)
+        self.assertFalse(list(self.root.iterdir()))
+
     def test_preview_is_read_only_and_uses_relative_paths(self):
         source = self.root / "测试.png"
         source.touch()

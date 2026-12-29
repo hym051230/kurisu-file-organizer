@@ -27,4 +27,4 @@ python -m tidy_desktop 目录 --profile 票据归档   预览嵌套分类
 """
 
 TITLE = "红莉栖助手 · 电脑文件整理工具"
-__version__ = "0.3.0"
+__version__ = "0.4.0"

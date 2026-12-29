@@ -2,11 +2,14 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import gc
+import os
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import TITLE, __version__, art, dialogs, drop, profiles
+from . import TITLE, __version__, art, dialogs, drop, profiles, tasks
+from .background import Background
 from .core import apply_plan, list_history, preview, undo_batch, undo_last
 from .library import Library
 from .smart_editor import describe
@@ -15,6 +18,8 @@ from .widgets import FONT, THEMES, Style, category_color, fit_columns, size_text
 
 class Organizer:
     def __init__(self, window):
+        # 多次打开界面时，旧 Tk 控件的引用环必须在主线程、文件线程启动前回收。
+        gc.collect()
         self.window = window
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.busy = False
@@ -35,12 +40,13 @@ class Organizer:
         except (OSError, ValueError, tk.TclError):
             pass
         window.title(f"{TITLE}    v{__version__}")
-        height = min(718, max(625, window.winfo_screenheight() - 95))
+        height = min(770, max(635, window.winfo_screenheight() - 95))
         window.geometry(f"1060x{height}")
         window.minsize(900, 625)
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.bind("<F5>", lambda _: self.refresh())
         self.drag = drop.install(window, self.open_folder)
+        self.runtime = Background(self)
         self.build()
         self.timer = window.after(2500, self.check_theme)
 
@@ -87,8 +93,19 @@ class Organizer:
         self.profile_box.pack(side="right", padx=(4, 8))
         ui.label(header, "方案", 13, ui.muted).pack(side="right")
         tk.Frame(self.window, bg=ui.edge, height=1).pack(fill="x")
+        self.toolbar = tk.Frame(self.window, bg=ui.bg, padx=23, pady=8)
+        self.toolbar.pack(fill="x")
+        self.auto_button = ui.button(self.toolbar, "自动整理", self.show_tasks)
+        self.auto_button.pack(side="left")
+        self.auto_status = ui.label(self.toolbar, "", 13, ui.muted)
+        self.auto_status.pack(side="left", padx=14)
+        self.tray_button = ui.button(self.toolbar, "收至托盘", self.runtime.hide)
+        if os.name == "nt":
+            self.tray_button.pack(side="right")
+        self.pause_button = ui.button(self.toolbar, "暂停全部", self.runtime.toggle)
+        self.update_background()
         self.body = tk.Frame(self.window, bg=ui.bg)
-        self.body.pack(expand=True, fill="both", padx=23, pady=19)
+        self.body.pack(expand=True, fill="both", padx=23, pady=(2, 15))
         self._build_welcome()
         self._build_preview()
         if self.folder:
@@ -96,6 +113,28 @@ class Organizer:
             if self.plan:
                 self.render()
         self._buttons()
+
+    def update_background(self):
+        rt = self.runtime
+        status = "未启用自动任务"
+        if rt.problem:
+            status = "自动整理不可用，请打开任务中心查看原因"
+        elif rt.count:
+            status = f"{rt.count} 个任务" + ("已暂停" if rt.paused else "运行中")
+            if rt.last:
+                status += "    /    " + rt.last
+        self.auto_status.config(text=status, fg=self.ui.warning if rt.problem else self.ui.muted)
+        if rt.count and not rt.problem:
+            self.pause_button.config(text="恢复全部" if rt.paused else "暂停全部")
+            self.pause_button.pack(side="right", padx=8)
+        else:
+            self.pause_button.pack_forget()
+        panel = getattr(self, "task_panel", None)
+        if panel and panel.window.winfo_exists():
+            panel.buttons()
+
+    def show_tasks(self):
+        self.task_panel = tasks.TaskPanel(self)
 
     def change_photo(self):
         path = filedialog.askopenfilename(parent=self.window, title="选择本机助手图片",
@@ -263,6 +302,8 @@ class Organizer:
         return preview(self.folder, profile=self.profile)
 
     def _run(self, text, operation, done):
+        self.runtime.stop.set()
+        gc.collect()
         self.busy = True
         self.status.config(text=text)
         self._buttons()
@@ -389,7 +430,8 @@ class Organizer:
     def _buttons(self):
         state = "disabled" if self.busy else "normal"
         for control in (self.change, self.reload, self.rule_button, self.undo_button,
-                        self.history_button, self.photo_button, self.error_button):
+                        self.history_button, self.photo_button, self.error_button,
+                        self.auto_button, self.tray_button):
             control.config(state=state)
         self.profile_box.config(state="disabled" if self.busy else "readonly")
         self.theme_box.config(state="disabled" if self.busy else "readonly")
@@ -460,6 +502,8 @@ class Organizer:
                       lambda result: self._finished("撤销", result))
 
     def _finished(self, action, report):
+        if action in ("撤销", "还原") and report.moved:
+            self.runtime.engine.restored(report.moved)
         message = f"已{action} {len(report.moved)} 个文件"
         if report.errors:
             self.errors = report.errors
@@ -506,13 +550,20 @@ class Organizer:
         if self.busy:
             self.status.config(text="请等待当前操作完成")
             return
+        if not self.runtime.close():
+            self.auto_status.config(text="正在停止自动整理…")
+            return
         self.window.after_cancel(self.timer)
-        self.worker.shutdown(wait=False)
+        self.worker.shutdown(wait=True)
+        self.runtime = None
         self.window.update_idletasks()
         self.window.destroy()
 
 
-def main():
+def main(background=False):
     root = tk.Tk()
-    Organizer(root)
+    if background:
+        root.withdraw()
+    app = Organizer(root)
+    app.runtime.start(minimized=background)
     root.mainloop()

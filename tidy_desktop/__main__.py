@@ -10,7 +10,7 @@ from .core import apply_plan, preview, undo_last
 from .rules import DEFAULT_RULES, load_rules
 
 
-def _launch_gui() -> int:
+def _launch_gui(background=False) -> int:
     try:
         import tkinter
     except ImportError:
@@ -20,7 +20,7 @@ def _launch_gui() -> int:
     from .gui import main
 
     try:
-        main()
+        main(background=background)
     except tkinter.TclError:
         print("无法打开图形界面。使用 --help 查看命令行用法。", file=sys.stderr)
         return 1
@@ -45,9 +45,12 @@ def _parse_args(argv):
     selection.add_argument("--rules", metavar="文件", type=Path, help="用 JSON 文件替换默认分类规则")
     selection.add_argument("--profile", metavar="名称", help="使用指定的内置或本地分类方案")
     group.add_argument("--json", action="store_true", help="以 JSON 输出结果，路径相对于所选目录")
+    group.add_argument("--background", action="store_true", help="单独使用，在 Windows 托盘中启动助手")
     group.add_argument("-h", "--help", action="help", help="显示帮助")
     group.add_argument("--version", action="version", version=f"{TITLE} v{__version__}", help="显示版本")
     args = parser.parse_args(argv)
+    if args.background:
+        parser.error("--background 请单独使用")
     if not args.list_profiles and args.directory is None:
         parser.error("请指定要整理或撤销的目录")
     if (args.undo or args.list_profiles) and (args.rules is not None or args.profile is not None):
@@ -80,6 +83,8 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if not argv:
         return _launch_gui()
+    if list(argv) == ["--background"]:
+        return _launch_gui(background=True)
 
     args = _parse_args(argv)
     if args.list_profiles:

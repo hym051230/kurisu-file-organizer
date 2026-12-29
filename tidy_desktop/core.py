@@ -74,7 +74,8 @@ def preview(root: Path, rules: Rules = DEFAULT_RULES, *,
             profile: Optional[profiles.Profile] = None) -> Plan:
     root = _root(root)
     store = profiles.default_path()
-    excluded = {store, store.with_name("portrait.png")}
+    excluded = {store.with_name(name) for name in
+                (store.name, "portrait.png", "tasks.json", "runs.json", "automation.lock", "runs.lock")}
     if exclude is not None:
         excluded.add(exclude.resolve())
     if profile is not None:

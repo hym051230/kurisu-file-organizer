@@ -7,4 +7,4 @@ sys.dont_write_bytecode = True
 from tidy_desktop.gui import main
 
 if __name__ == "__main__":
-    main()
+    main(background=sys.argv[1:] == ["--background"])
